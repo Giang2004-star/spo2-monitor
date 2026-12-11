@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1220">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>SpO2 Monitor – SpO2 &amp; nhịp mạch</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <img class="logo" src="assets/logo-utc.png" alt="" onerror="this.style.display='none'">
+  <div class="school">
+    <div class="uni">TRƯỜNG ĐẠI HỌC GIAO THÔNG VẬN TẢI</div>
+    <div class="major">Ngành Kỹ thuật điện tử - viễn thông · Chuyên ngành Kỹ thuật điện tử và tin học công nghiệp</div>
+  </div>
+  <div class="conn" title="Trạng thái kết nối">
+    <span id="connDot" class="dot"></span><span id="connText">Chưa kết nối</span>
+  </div>
+</header>
+
+<main>
+  <h1>Giám sát SpO2 &amp; nhịp mạch <span class="sub">ESP32 · MAX30102</span></h1>
+
+  <section id="alarmBanner" class="banner hidden">
+    <span id="alarmText">CẢNH BÁO</span>
+    <button id="btnMute" class="btn light">Tắt còi</button>
+  </section>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="monitor">Giám sát</button>
+    <button class="tab" data-tab="cal">Hiệu chuẩn SpO2</button>
+    <button class="tab" data-tab="report">Phiếu kết quả</button>
+  </nav>
+
+  <div id="tab-monitor">
+  <section class="tiles">
+    <div class="tile bpm" id="tileBpm">
+      <div class="label">Nhịp mạch PR <span id="heart" class="heart">♥</span></div>
+      <div class="value"><span id="bpm">--</span><small>BPM</small></div>
+      <div class="hint" id="bpmRange"></div>
+    </div>
+    <div class="tile spo2" id="tileSpo2">
+      <div class="label">SpO2</div>
+      <div class="value"><span id="spo2">--</span><small>%</small></div>
+      <div class="hint" id="rText">R = --</div>
+    </div>
+    <div class="tile state">
+      <div class="label">Trạng thái</div>
+      <div class="state-text" id="stateText">--</div>
+      <div class="hint" id="devText"></div>
+    </div>
+    <div class="tile bat">
+      <div class="label">Nguồn</div>
+      <div class="value small"><span id="batPct">--</span></div>
+      <div class="batbar"><div id="batFill"></div></div>
+      <div class="hint" id="vbat">-- V</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-h">Sóng PPG (hồng ngoại) <span class="muted" id="rate"></span>
+      <button id="btnPause" class="btn ghost">Tạm dừng</button></div>
+    <canvas id="wave"></canvas>
+  </section>
+
+  <section class="card">
+    <div class="card-h">Xu hướng 5 phút
+      <span class="legend"><i class="l-bpm"></i>PR <i class="l-spo2"></i>SpO2</span></div>
+    <canvas id="trend"></canvas>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <div class="card-h">Ngưỡng cảnh báo (lưu trong ESP32)</div>
+      <form id="cfgForm" class="form">
+        <label class="num">Nhịp mạch thấp hơn <input type="number" id="bpmLo" min="20" max="200"> BPM</label>
+        <label class="num">Nhịp mạch cao hơn <input type="number" id="bpmHi" min="40" max="250"> BPM</label>
+        <label class="num">SpO2 thấp hơn <input type="number" id="spo2Lo" min="70" max="100"> %</label>
+        <label class="chk"><input type="checkbox" id="beep"> Còi kêu "tít" theo nhịp mạch</label>
+        <button type="submit" class="btn">Lưu ngưỡng</button>
+        <span id="cfgMsg" class="muted"></span>
+      </form>
+    </div>
+    <div class="card">
+      <div class="card-h">Kết nối &amp; dữ liệu</div>
+      <div class="form">
+        <label>Địa chỉ WebSocket
+          <input type="text" id="wsUrl" placeholder="ws://192.168.4.1:81/">
+        </label>
+        <div class="row">
+          <button id="btnConnect" class="btn">Kết nối</button>
+          <button id="btnAuto" class="btn ghost">Tự động</button>
+        </div>
+        <label class="chk"><input type="checkbox" id="webSound"> Phát âm cảnh báo trên trình duyệt</label>
+        <div class="row">
+          <button id="btnCsv" class="btn ghost">Tải CSV phiên đo</button>
+          <button id="btnClear" class="btn ghost">Xoá dữ liệu</button>
+        </div>
+        <div class="muted" id="countText">0 bản ghi</div>
+      </div>
+    </div>
+  </section>
+  </div><!-- /tab-monitor -->
+
+  <div id="tab-cal" class="hidden">
+    <section class="grid2">
+      <div class="card">
+        <div class="card-h">1. Lấy mẫu so sánh với máy đo thị trường</div>
+        <div class="live">
+          <div><span>R hiện tại</span><b id="calRnow">--</b></div>
+          <div><span>R trung bình</span><b id="calRavg">--</b><small id="calRinfo"></small></div>
+          <div><span>SpO2 thiết bị</span><b id="calSdev">--</b></div>
+          <div><span>PR thiết bị</span><b id="calPdev">--</b></div>
+        </div>
+        <form id="calForm" class="form">
+          <label class="num">SpO2 máy chuẩn <input type="number" id="calSref" min="70" max="100" step="1" required> %</label>
+          <label class="num">PR máy chuẩn <input type="number" id="calPref" min="30" max="250" step="1"> BPM</label>
+          <label>Ghi chú <input type="text" id="calNote" maxlength="200" placeholder="vd: Giang, ngồi nghỉ / sau nín thở"></label>
+          <div class="row"><button type="submit" class="btn">Lưu điểm đo</button><span id="calMsg" class="muted"></span></div>
+        </form>
+        <ol class="howto">
+          <li>Đặt một ngón tay lên MAX30102, ngón tay kia kẹp máy SpO2 thị trường, ngồi yên.</li>
+          <li>Chờ số trên cả hai máy ổn định (khoảng 15–30 s) rồi nhập số của máy thị trường và bấm <b>Lưu điểm đo</b>.
+            R lưu vào là R trung bình trong <span id="calWinText">15</span> s gần nhất.</li>
+          <li>Đo nhiều người, nhiều lần (nên có từ 10 điểm trở lên). SpO2 càng trải rộng thì hệ số càng tin cậy.</li>
+          <li>Bấm <b>Gửi A, B xuống ESP32</b> để thiết bị dùng công thức mới (được lưu vào flash).</li>
+        </ol>
+      </div>
+
+      <div class="card">
+        <div class="card-h">2. Hồi quy tuyến tính: SpO2 = A + B·R</div>
+        <div class="res">
+          <div><span>A</span><b id="regA">--</b></div>
+          <div><span>B</span><b id="regB">--</b></div>
+          <div><span>R²</span><b id="regR2">--</b></div>
+          <div><span>RMSE</span><b id="regRmse">--</b></div>
+          <div><span>Số điểm</span><b id="regN">0</b></div>
+          <div><span>Lệch PR TB</span><b id="regPr">--</b></div>
+        </div>
+        <div id="regWarn" class="warn hidden"></div>
+        <canvas id="calPlot"></canvas>
+        <div class="row" style="margin-top:10px">
+          <button id="btnCalSend" class="btn">Gửi A, B xuống ESP32</button>
+          <button id="btnCalReset" class="btn ghost">Về giá trị mặc định</button>
+        </div>
+        <div class="muted" id="calEsp" style="margin-top:8px">ESP32 đang dùng: --</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-h">3. Bảng dữ liệu <span class="muted" id="calStoreText"></span>
+        <span class="row" style="margin-left:auto">
+          <button id="btnCalCsv" class="btn ghost">Xuất CSV</button>
+          <label class="btn ghost filebtn">Nhập CSV<input type="file" id="calFile" accept=".csv,text/csv" hidden></label>
+          <button id="btnCalClear" class="btn ghost">Xoá tất cả</button>
+        </span>
+      </div>
+      <div class="tablewrap">
+        <table id="calTable">
+          <thead><tr><th>Dùng</th><th>#</th><th>Thời gian</th><th>R</th><th>SpO2 chuẩn</th><th>SpO2 thiết bị</th>
+            <th>Dự đoán − chuẩn</th><th>PR chuẩn</th><th>PR thiết bị</th><th>Ghi chú</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </div><!-- /tab-cal -->
+
+  <div id="tab-report" class="hidden">
+    <div class="report-grid">
+      <div class="report-side">
+        <div class="card">
+          <div class="card-h">1. Thông tin người được đo</div>
+          <form id="rpForm" class="form" autocomplete="off">
+            <label>Họ và tên <input type="text" id="rpName" maxlength="80"></label>
+            <div class="row">
+              <label>Năm sinh <input type="number" id="rpYear" min="1900" max="2100" style="width:90px"></label>
+              <label>Giới tính <select id="rpSex"><option value="">--</option><option>Nam</option><option>Nữ</option></select></label>
+            </div>
+            <label>Địa chỉ / Lớp <input type="text" id="rpAddr" maxlength="120"></label>
+            <label>Lý do đo <input type="text" id="rpReason" maxlength="120" placeholder="Kiểm tra sức khỏe"></label>
+            <label>Người đo <input type="text" id="rpOperator" maxlength="80"></label>
+            <label>Nhận xét <textarea id="rpNote" rows="2" maxlength="400" placeholder="Ghi chú thêm của người đo (không bắt buộc)"></textarea></label>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-h">2. Đo và tạo phiếu</div>
+          <div class="form">
+            <label>Công thức SpO2
+              <select id="rpModel">
+                <option value="reg">Hồi quy từ dữ liệu hiệu chuẩn</option>
+                <option value="esp">Công thức ESP32 đang dùng</option>
+              </select>
+            </label>
+            <div class="muted" id="rpModelText">--</div>
+            <label>Thời gian đo
+              <select id="rpDur"><option value="30">30 giây</option><option value="60" selected>60 giây</option></select>
+            </label>
+            <div class="progress"><div id="rpBar"></div></div>
+            <div class="muted" id="rpStatus">Đặt ngón tay lên cảm biến, giữ yên rồi bấm <b>Bắt đầu đo</b>.</div>
+            <div class="row">
+              <button id="btnRpStart" class="btn">Bắt đầu đo</button>
+              <button id="btnRpSave" class="btn ghost">Lưu phiếu</button>
+              <button id="btnRpPrint" class="btn ghost">In / Lưu PDF</button>
+              <button id="btnRpNew" class="btn ghost">Phiếu mới</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">3. Phiếu đã lưu <span class="muted" id="rpStoreText"></span></div>
+          <div id="rpList" class="rplist"></div>
+        </div>
+      </div>
+      <div class="slip-wrap"><div id="slip" class="slip"></div></div>
+    </div>
+  </div><!-- /tab-report -->
+</main>
+
+<footer>Bài tập lớn môn Điện tử y sinh · Dữ liệu chỉ mang tính tham khảo, không dùng để chẩn đoán.</footer>
+<script src="app.js"></script>
+</body>
+</html>

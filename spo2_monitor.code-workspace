@@ -1,0 +1,20 @@
+{
+  "folders": [
+    { "name": "SpO2 Monitor (project)", "path": "." },
+    { "name": "Firmware (PlatformIO)", "path": "firmware" }
+  ],
+  "settings": {
+    "files.associations": { "*.ino": "cpp" },
+    "files.encoding": "utf8",
+    "files.exclude": { "**/.pio": true, "**/node_modules": true, "**/__pycache__": true },
+    "editor.formatOnSave": false
+  },
+  "extensions": {
+    "recommendations": [
+      "platformio.platformio-ide",
+      "ms-vscode.cpptools",
+      "ms-python.python",
+      "ritwickdey.LiveServer"
+    ]
+  }
+}

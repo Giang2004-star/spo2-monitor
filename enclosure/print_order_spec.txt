@@ -1,0 +1,27 @@
+YÊU CẦU IN 3D – HỘP MÁY ĐO SpO2 (SpO2 Monitor)
+================================================
+
+File gửi kèm
+  - enclosure_base.stl   : Đế hộp   (142 x 122 x 28.5 mm)
+  - enclosure_lid.stl    : Nắp hộp  (142 x 122 x 28.5 mm, kể cả gờ lồng 3 mm) – đã đặt úp sẵn (mặt nắp nằm trên bàn in)
+  - enclosure_drawing.png: Bản vẽ tham khảo (kích thước, vị trí lỗ)
+  Đơn vị file STL: milimét (mm). Số lượng: 1 bộ (1 đế + 1 nắp).
+
+Vật liệu & màu
+  - PLA hoặc PETG (ưu tiên PETG nếu có, bền nhiệt hơn).
+  - Màu ĐEN hoặc xám đậm (nắp có lỗ đặt cảm biến quang, màu tối giúp chắn ánh sáng ngoài).
+
+Thông số in đề nghị
+  - Độ cao lớp: 0.2 mm
+  - Thành: 4 đường (wall/perimeter ≥ 1.6 mm); đỉnh/đáy: 4–5 lớp
+  - Infill: 20 %
+  - Support: KHÔNG cần (các lỗ ở thành hộp nhỏ, in bắc cầu được)
+  - In nắp đúng tư thế trong file (mặt trên úp xuống bàn) để mép cửa sổ màn hình phẳng đẹp.
+  - Giữ nguyên kích thước (không scale). Dung sai lắp ghép nắp–đế đã tính 0.25 mm.
+
+Phụ kiện (nếu bên in có sẵn thì lắp giúp)
+  - 4 đai ốc nhiệt (heat-set insert) M3, lỗ chờ Ø4.2 sâu 7 mm ở 4 trụ góc của NẮP.
+  - 4 vít M3 x 30 (đầu trụ lục giác chìm), bắt từ dưới đáy lên.
+  - (tuỳ chọn) 4 chân đế cao su dán.
+
+Liên hệ khi có thắc mắc về file trước khi in.
