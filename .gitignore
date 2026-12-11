@@ -1,0 +1,13 @@
+.pio/
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+desktop_app/data/
+
+# Thông tin riêng – không đưa lên GitHub
+firmware/spo2_monitor/secrets.h
+server/data/*.json
+server/logs/
+Claude outputs/
+_upload_github/
