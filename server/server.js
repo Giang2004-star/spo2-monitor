@@ -93,6 +93,59 @@ app.delete('/api/cal/:id', (req, res) => {
 });
 app.delete('/api/cal', (req, res) => { saveCal({ points: [] }); res.json({ ok: true }); });
 
+// ------------------------------------------------------------- đánh giá sai số (so với máy tham chiếu)
+// Lưu trong file JSON server/data/validation.json – mỗi lần đo:
+// { id, time, name, prDev, prRef, spo2Dev, spo2Ref, R, a, b, note, use }
+const VAL_FILE = path.join(DATA_DIR, 'validation.json');
+function loadVal() {
+  try { return JSON.parse(fs.readFileSync(VAL_FILE, 'utf8')); } catch (e) { return { points: [] }; }
+}
+function saveVal(db) {
+  fs.writeFileSync(VAL_FILE + '.tmp', JSON.stringify(db, null, 2));
+  fs.renameSync(VAL_FILE + '.tmp', VAL_FILE);
+}
+function cleanVal(p) {
+  const num = (v) => (v === '' || v == null || Number.isNaN(Number(v)) ? null : Number(v));
+  return {
+    id: String(p.id || Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+    time: p.time || new Date().toISOString(),
+    name: String(p.name || '').slice(0, 60),
+    prDev: num(p.prDev), prRef: num(p.prRef), spo2Dev: num(p.spo2Dev), spo2Ref: num(p.spo2Ref),
+    R: num(p.R), a: num(p.a), b: num(p.b),
+    note: String(p.note || '').slice(0, 200),
+    use: p.use !== false,
+  };
+}
+app.get('/api/val', (req, res) => res.json(loadVal()));
+app.post('/api/val', (req, res) => {
+  const p = cleanVal(req.body || {});
+  if (!((p.prDev > 0 && p.prRef > 0) || (p.spo2Dev > 0 && p.spo2Ref > 0))) return res.status(400).json({ error: 'Thiếu cặp số đo' });
+  const db = loadVal();
+  db.points.push(p);
+  saveVal(db);
+  res.json(p);
+});
+app.put('/api/val', (req, res) => {
+  const pts = Array.isArray(req.body && req.body.points) ? req.body.points.map(cleanVal) : [];
+  saveVal({ points: pts });
+  res.json({ points: pts });
+});
+app.patch('/api/val/:id', (req, res) => {
+  const db = loadVal();
+  const p = db.points.find((x) => x.id === req.params.id);
+  if (!p) return res.status(404).json({ error: 'Không có lần đo này' });
+  if (typeof req.body.use === 'boolean') p.use = req.body.use;
+  if (typeof req.body.note === 'string') p.note = req.body.note.slice(0, 200);
+  saveVal(db);
+  res.json(p);
+});
+app.delete('/api/val/:id', (req, res) => {
+  const db = loadVal();
+  db.points = db.points.filter((x) => x.id !== req.params.id);
+  saveVal(db);
+  res.json({ ok: true });
+});
+
 // ------------------------------------------------------------- phiếu kết quả
 // Lưu trong file JSON server/data/reports.json (không cần SQL)
 const REP_FILE = path.join(DATA_DIR, 'reports.json');

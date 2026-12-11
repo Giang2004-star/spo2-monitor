@@ -32,6 +32,7 @@
   <nav class="tabs">
     <button class="tab active" data-tab="monitor">Giám sát</button>
     <button class="tab" data-tab="cal">Hiệu chuẩn SpO2</button>
+    <button class="tab" data-tab="val">Đánh giá sai số</button>
     <button class="tab" data-tab="report">Phiếu kết quả</button>
   </nav>
 
@@ -167,6 +168,70 @@
       </div>
     </section>
   </div><!-- /tab-cal -->
+
+  <div id="tab-val" class="hidden">
+    <section class="grid2">
+      <div class="card">
+        <div class="card-h">1. Đo so sánh với máy tham chiếu</div>
+        <div class="live">
+          <div><span>PR thiết bị (TB)</span><b id="valPdev">--</b><small id="valInfo"></small></div>
+          <div><span>SpO2 thiết bị (TB)</span><b id="valSdev">--</b><small id="valModel"></small></div>
+        </div>
+        <form id="valForm" class="form">
+          <label>Người đo <input type="text" id="valName" maxlength="60" placeholder="vd: Giang"></label>
+          <label class="num">SpO2 máy tham chiếu <input type="number" id="valSref" min="50" max="100" step="1"> %</label>
+          <label class="num">PR máy tham chiếu <input type="number" id="valPref" min="30" max="250" step="1"> BPM</label>
+          <label>Ghi chú <input type="text" id="valNote" maxlength="200" placeholder="vd: ngồi nghỉ / sau vận động"></label>
+          <div class="row"><button type="submit" class="btn">Lưu lần đo</button><span id="valMsg" class="muted"></span></div>
+        </form>
+        <ol class="howto">
+          <li>Làm <b>sau khi</b> đã hiệu chuẩn và gửi A, B xuống ESP32. Không dùng lại các lần đo của tab Hiệu chuẩn.</li>
+          <li>Đặt một ngón lên MAX30102, ngón tương ứng tay kia kẹp máy tham chiếu, ngồi yên 15–30 s.</li>
+          <li>Nhập số của máy tham chiếu rồi bấm <b>Lưu lần đo</b>. Số của thiết bị là trung bình trong <span id="valWinText">15</span> s gần nhất.</li>
+          <li>Sai số = thiết bị − máy tham chiếu. Tiêu chí đạt: RMSE (A<sub>rms</sub>) không vượt sai số cho phép.</li>
+        </ol>
+      </div>
+
+      <div class="card">
+        <div class="card-h">2. Tổng hợp sai số
+          <span class="row" style="margin-left:auto;font-weight:400">
+            <label class="num">± PR <input type="number" id="valTolPr" value="3" min="1" max="20" step="1" style="width:52px"> BPM</label>
+            <label class="num">± SpO2 <input type="number" id="valTolSp" value="2" min="1" max="10" step="0.5" style="width:52px"> %</label>
+          </span>
+        </div>
+        <div class="tablewrap">
+          <table id="valSum">
+            <thead><tr><th>Chỉ số</th><th>n</th><th>Sai số TB</th><th>SD</th><th>MAE</th><th>RMSE</th><th>Lớn nhất</th><th>Trong ±</th><th>Kết luận</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="muted" style="margin:6px 0 4px">Biểu đồ Bland–Altman: trục ngang = trung bình 2 máy, trục dọc = thiết bị − tham chiếu;
+          nét liền = sai số TB, nét đứt = giới hạn ±1,96·SD.</div>
+        <div class="grid2 ba">
+          <canvas id="valBaPr"></canvas>
+          <canvas id="valBaSp"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-h">3. Bảng kết quả đo <span class="muted" id="valStoreText"></span>
+        <span class="row" style="margin-left:auto">
+          <button id="btnValCsv" class="btn ghost">Xuất CSV</button>
+          <label class="btn ghost filebtn">Nhập CSV<input type="file" id="valFile" accept=".csv,text/csv" hidden></label>
+          <button id="btnValClear" class="btn ghost">Xoá tất cả</button>
+        </span>
+      </div>
+      <div class="tablewrap">
+        <table id="valTable">
+          <thead><tr><th>Dùng</th><th>#</th><th>Thời gian</th><th>Người đo</th>
+            <th>PR thiết bị</th><th>PR chuẩn</th><th>Sai số PR</th>
+            <th>SpO2 thiết bị</th><th>SpO2 chuẩn</th><th>Sai số SpO2</th><th>Ghi chú</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </div><!-- /tab-val -->
 
   <div id="tab-report" class="hidden">
     <div class="report-grid">

@@ -173,6 +173,7 @@
     $('countText').textContent = records.length + ' bản ghi';
     drawTrend();
     calOnMeasure(m);
+    valOnMeasure();
     repOnMeasure(m);
   }
 
@@ -681,6 +682,238 @@
   };
 
 
+  // ================================================================== ĐÁNH GIÁ SAI SỐ
+  // So sánh thiết bị với máy tham chiếu SAU khi hiệu chuẩn (bộ dữ liệu riêng, không dùng lại điểm hiệu chuẩn).
+  // Lưu: qua server -> server/data/validation.json ; mở thẳng ESP32 -> localStorage
+  let valPts = [];
+  const escV = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+  const valStore = {
+    get remote() { return serverMode; },
+    async load() {
+      if (this.remote) return (await (await fetch('/api/val', { cache: 'no-store' })).json()).points || [];
+      try { return JSON.parse(store.get('spo2mon.val') || '[]'); } catch (e) { return []; }
+    },
+    saveLocal() { store.set('spo2mon.val', JSON.stringify(valPts)); },
+    async add(p) {
+      if (this.remote) {
+        const r = await fetch('/api/val', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) });
+        if (!r.ok) throw new Error((await r.json()).error || 'Lỗi server');
+        valPts.push(await r.json());
+      } else { valPts.push(p); this.saveLocal(); }
+    },
+    async patch(id, patch) {
+      const p = valPts.find((x) => x.id === id);
+      if (p) Object.assign(p, patch);
+      if (this.remote) await fetch('/api/val/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+      else this.saveLocal();
+    },
+    async remove(id) {
+      valPts = valPts.filter((x) => x.id !== id);
+      if (this.remote) await fetch('/api/val/' + encodeURIComponent(id), { method: 'DELETE' });
+      else this.saveLocal();
+    },
+    async replace(pts) {
+      if (this.remote) {
+        const r = await fetch('/api/val', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ points: pts }) });
+        valPts = (await r.json()).points;
+      } else { valPts = pts; this.saveLocal(); }
+    },
+  };
+
+  async function valInit() {
+    $('valWinText').textContent = calWindowMs() / 1000;
+    $('valStoreText').textContent = valStore.remote
+      ? '· lưu trên server (server/data/validation.json)'
+      : '· lưu trong trình duyệt này (nhớ Xuất CSV để giữ lại)';
+    try { valPts = await valStore.load(); } catch (e) { valPts = []; }
+    renderVal();
+  }
+
+  function valOnMeasure() {
+    const st = calStats();
+    $('valPdev').textContent = st && st.bpm != null ? st.bpm.toFixed(0) : '--';
+    $('valSdev').textContent = st && st.spo2 != null ? st.spo2.toFixed(0) + ' %' : '--';
+    $('valInfo').textContent = st ? `${st.n} mẫu trong ${calWindowMs() / 1000} s` : 'đặt ngón tay lên cảm biến';
+    $('valModel').textContent = espCal ? `A = ${(+espCal.a).toFixed(2)}, B = ${(+espCal.b).toFixed(2)}` : '';
+  }
+
+  // Thống kê sai số cho 1 cặp cột (dev − ref)
+  function errStats(pts, devK, refK, tol) {
+    const e = pts.filter((p) => p[devK] > 0 && p[refK] > 0).map((p) => ({ d: p[devK] - p[refK], m: (p[devK] + p[refK]) / 2 }));
+    const n = e.length;
+    if (!n) return { n: 0, e };
+    const mean = e.reduce((s, x) => s + x.d, 0) / n;
+    const sd = n > 1 ? Math.sqrt(e.reduce((s, x) => s + (x.d - mean) ** 2, 0) / (n - 1)) : 0;
+    const mae = e.reduce((s, x) => s + Math.abs(x.d), 0) / n;
+    const rmse = Math.sqrt(e.reduce((s, x) => s + x.d * x.d, 0) / n);
+    const max = Math.max(...e.map((x) => Math.abs(x.d)));
+    const within = e.filter((x) => Math.abs(x.d) <= tol + 1e-9).length / n;
+    return { n, e, mean, sd, mae, rmse, max, within, tol, pass: rmse <= tol };
+  }
+
+  function renderVal() {
+    const used = valPts.filter((p) => p.use);
+    const tolPr = parseFloat($('valTolPr').value) || 3, tolSp = parseFloat($('valTolSp').value) || 2;
+    const sPr = errStats(used, 'prDev', 'prRef', tolPr);
+    const sSp = errStats(used, 'spo2Dev', 'spo2Ref', tolSp);
+    const sgn = (v, d) => (v > 0 ? '+' : '') + v.toFixed(d);
+    const row = (name, s, unit, d) => s.n
+      ? `<tr><td>${name}</td><td>${s.n}</td><td>${sgn(s.mean, d)}</td><td>${s.sd.toFixed(d)}</td><td>${s.mae.toFixed(d)}</td>` +
+        `<td>${s.rmse.toFixed(d)}</td><td>${s.max.toFixed(d)}</td><td>${(s.within * 100).toFixed(0)} %</td>` +
+        `<td class="${s.pass ? 'pass' : 'fail'}">${s.pass ? 'Đạt' : 'Chưa đạt'} (±${s.tol} ${unit})</td></tr>`
+      : `<tr><td>${name}</td><td>0</td><td colspan="7" class="muted">chưa có dữ liệu</td></tr>`;
+    $('valSum').querySelector('tbody').innerHTML = row('Nhịp mạch (BPM)', sPr, 'BPM', 1) + row('SpO2 (%)', sSp, '%', 1);
+
+    const tb = $('valTable').querySelector('tbody');
+    tb.innerHTML = '';
+    valPts.forEach((p, i) => {
+      const tr = document.createElement('tr');
+      if (!p.use) tr.className = 'off';
+      const err = (a, b) => (a > 0 && b > 0 ? (a - b > 0 ? '+' : '') + (a - b).toFixed(0) : '');
+      const cells = [
+        `<input type="checkbox" data-vuse="${p.id}" ${p.use ? 'checked' : ''}>`,
+        i + 1, new Date(p.time).toLocaleString('vi-VN'), escV(p.name),
+        fmt(p.prDev, 0), fmt(p.prRef, 0), err(p.prDev, p.prRef),
+        fmt(p.spo2Dev, 0), fmt(p.spo2Ref, 0), err(p.spo2Dev, p.spo2Ref),
+      ];
+      tr.innerHTML = cells.map((c) => `<td>${c}</td>`).join('');
+      const note = document.createElement('td');
+      note.className = 'note';
+      note.textContent = p.note || '';
+      tr.appendChild(note);
+      const del = document.createElement('td');
+      del.innerHTML = `<button class="del" data-vdel="${p.id}" title="Xoá">✕</button>`;
+      tr.appendChild(del);
+      tb.appendChild(tr);
+    });
+    drawBA($('valBaPr'), sPr, 'PR (BPM)');
+    drawBA($('valBaSp'), sSp, 'SpO2 (%)');
+  }
+
+  // Biểu đồ Bland–Altman
+  function drawBA(c, s, title) {
+    if (!c.clientWidth) return;               // tab đang ẩn
+    const ctx = c.getContext('2d');
+    const dpr = fitCanvas(c), W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.font = `${11 * dpr}px sans-serif`;
+    ctx.fillStyle = '#8a9bb8';
+    ctx.fillText(title + ': thiết bị − tham chiếu', 4 * dpr, 13 * dpr);
+    if (!s.n) { ctx.fillText('chưa có dữ liệu', W / 2 - 40 * dpr, H / 2); return; }
+    const ms = s.e.map((x) => x.m), ds = s.e.map((x) => x.d);
+    const lo = s.mean - 1.96 * s.sd, hi = s.mean + 1.96 * s.sd;
+    let x0 = Math.min(...ms), x1 = Math.max(...ms);
+    if (x1 - x0 < 4) { const cx = (x0 + x1) / 2; x0 = cx - 2; x1 = cx + 2; }
+    const padX = (x1 - x0) * 0.1; x0 -= padX; x1 += padX;
+    let y0 = Math.min(lo, -s.tol, ...ds), y1 = Math.max(hi, s.tol, ...ds);
+    const padY = (y1 - y0) * 0.12 || 1; y0 -= padY; y1 += padY;
+    const L = 34 * dpr, Rm = 16 * dpr, T = 22 * dpr, B = 22 * dpr, pw = W - L - Rm, ph = H - T - B;
+    const X = (v) => L + ((v - x0) / (x1 - x0)) * pw;
+    const Y = (v) => T + (1 - (v - y0) / (y1 - y0)) * ph;
+    ctx.strokeStyle = '#13233d'; ctx.fillStyle = '#5b6b88';
+    for (let i = 0; i <= 4; i++) {
+      const yv = y0 + ((y1 - y0) * i) / 4, xv = x0 + ((x1 - x0) * i) / 4;
+      ctx.beginPath(); ctx.moveTo(L, Y(yv)); ctx.lineTo(L + pw, Y(yv)); ctx.stroke();
+      ctx.fillText(yv.toFixed(1), 2 * dpr, Y(yv) + 4 * dpr);
+      ctx.fillText(xv.toFixed(0), X(xv) - 8 * dpr, H - 6 * dpr);
+    }
+    const hline = (v, color, dash, label) => {
+      ctx.save();
+      ctx.strokeStyle = color; ctx.lineWidth = 1.5 * dpr; ctx.setLineDash(dash.map((d) => d * dpr));
+      ctx.beginPath(); ctx.moveTo(L, Y(v)); ctx.lineTo(L + pw, Y(v)); ctx.stroke();
+      ctx.restore();
+      if (label) { ctx.fillStyle = color; ctx.fillText(label, L + pw - ctx.measureText(label).width - 2 * dpr, Y(v) - 3 * dpr); }
+    };
+    hline(0, '#3a4a66', [], '');
+    hline(s.tol, '#2e6b46', [2, 3], '+' + s.tol);
+    hline(-s.tol, '#2e6b46', [2, 3], '−' + s.tol);
+    hline(s.mean, '#f5b041', [], 'TB ' + (s.mean > 0 ? '+' : '') + s.mean.toFixed(1));
+    if (s.n > 1) {
+      hline(hi, '#ff7a7a', [6, 4], '+1,96SD ' + hi.toFixed(1));
+      hline(lo, '#ff7a7a', [6, 4], '−1,96SD ' + lo.toFixed(1));
+    }
+    ctx.fillStyle = '#36c5f0';
+    for (const x of s.e) { ctx.beginPath(); ctx.arc(X(x.m), Y(x.d), 4 * dpr, 0, Math.PI * 2); ctx.fill(); }
+  }
+
+  $('valForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const msg = (t) => { $('valMsg').textContent = t; setTimeout(() => ($('valMsg').textContent = ''), 4000); };
+    const sRef = parseFloat($('valSref').value), pRef = parseFloat($('valPref').value);
+    const hasS = sRef >= 50 && sRef <= 100, hasP = pRef >= 30 && pRef <= 250;
+    if (!hasS && !hasP) return msg('Nhập SpO2 hoặc PR của máy tham chiếu');
+    const st = calStats();
+    if (!st || st.n < (serverMode ? 2 : 3)) return msg('Chưa đủ số đo của thiết bị – đặt ngón tay và chờ thêm');
+    if ((hasS && st.spo2 == null) || (hasP && st.bpm == null)) return msg('Thiết bị chưa ra số đo ổn định – chờ thêm');
+    const p = {
+      id: newId(), time: new Date().toISOString(), name: $('valName').value.trim(),
+      spo2Dev: hasS ? Math.round(st.spo2) : null, spo2Ref: hasS ? sRef : null,     // làm tròn như số hiển thị trên máy
+      prDev: hasP ? Math.round(st.bpm) : null, prRef: hasP ? pRef : null,
+      R: +st.R.toFixed(4), a: espCal ? +espCal.a : null, b: espCal ? +espCal.b : null,
+      note: $('valNote').value.trim(), use: true,
+    };
+    try {
+      await valStore.add(p);
+      msg(`Đã lưu lần đo #${valPts.length}`);
+      $('valSref').value = ''; $('valPref').value = '';
+      renderVal();
+    } catch (err) { msg('Lỗi: ' + err.message); }
+  });
+
+  $('valTable').addEventListener('change', async (e) => {
+    const id = e.target.dataset.vuse;
+    if (id) { await valStore.patch(id, { use: e.target.checked }); renderVal(); }
+  });
+  $('valTable').addEventListener('click', async (e) => {
+    const id = e.target.dataset.vdel;
+    if (id && confirm('Xoá lần đo này?')) { await valStore.remove(id); renderVal(); }
+  });
+  $('valTolPr').oninput = renderVal;
+  $('valTolSp').oninput = renderVal;
+
+  const VAL_COLS = ['id', 'time', 'name', 'prDev', 'prRef', 'spo2Dev', 'spo2Ref', 'R', 'a', 'b', 'note', 'use'];
+  $('btnValCsv').onclick = () => {
+    const q = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
+    const body = valPts.map((p) => VAL_COLS.map((k) => q(p[k])).join(',')).join('\n');
+    const blob = new Blob(['﻿' + VAL_COLS.join(',') + '\n' + body + '\n'], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'spo2_validation_' + new Date().toISOString().slice(0, 10) + '.csv';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  $('valFile').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const rows = parseCsv((await f.text()).replace(/^﻿/, ''));
+    e.target.value = '';
+    if (rows.length < 2) return alert('File không có dữ liệu');
+    const head = rows[0].map((h) => h.trim());
+    const idx = (k) => head.indexOf(k);
+    if (idx('prRef') < 0 && idx('spo2Ref') < 0) return alert('File cần có cột "prRef" hoặc "spo2Ref" (xuất từ tab này)');
+    const num = (v) => (v == null || v.trim() === '' || Number.isNaN(+v) ? null : +v);
+    const get = (r, k) => (idx(k) >= 0 ? r[idx(k)] : undefined);
+    const pts = rows.slice(1).map((r) => ({
+      id: get(r, 'id') || newId(), time: get(r, 'time') || new Date().toISOString(), name: get(r, 'name') || '',
+      prDev: num(get(r, 'prDev')), prRef: num(get(r, 'prRef')),
+      spo2Dev: num(get(r, 'spo2Dev')), spo2Ref: num(get(r, 'spo2Ref')),
+      R: num(get(r, 'R')), a: num(get(r, 'a')), b: num(get(r, 'b')),
+      note: get(r, 'note') || '', use: !/^(false|0)$/i.test((get(r, 'use') || '').trim()),
+    })).filter((p) => (p.prDev > 0 && p.prRef > 0) || (p.spo2Dev > 0 && p.spo2Ref > 0));
+    const mode = valPts.length && confirm(`Đọc được ${pts.length} lần đo.\nOK = GỘP vào dữ liệu hiện có, Cancel = THAY THẾ toàn bộ`);
+    const ids = new Set(valPts.map((p) => p.id));
+    await valStore.replace(mode ? valPts.concat(pts.filter((p) => !ids.has(p.id))) : pts);
+    renderVal();
+  };
+  $('btnValClear').onclick = async () => {
+    if (valPts.length && confirm(`Xoá toàn bộ ${valPts.length} lần đo? (nên Xuất CSV trước)`)) {
+      await valStore.replace([]);
+      renderVal();
+    }
+  };
+
+
   // ================================================================== PHIẾU KẾT QUẢ
   // SpO2 trên phiếu tính lại từ R theo công thức hồi quy tuyến tính SpO2 = A + B·R
   // Phiếu lưu: qua server -> server/data/reports.json ; mở thẳng ESP32 -> localStorage
@@ -1021,16 +1254,19 @@
       document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
       $('tab-monitor').classList.toggle('hidden', t.dataset.tab !== 'monitor');
       $('tab-cal').classList.toggle('hidden', t.dataset.tab !== 'cal');
+      $('tab-val').classList.toggle('hidden', t.dataset.tab !== 'val');
       $('tab-report').classList.toggle('hidden', t.dataset.tab !== 'report');
       if (t.dataset.tab === 'cal') drawCalPlot();
+      else if (t.dataset.tab === 'val') renderVal();
       else if (t.dataset.tab === 'report') { updateModelText(); renderSlip(); }
       else drawTrend();
     };
   });
   window.addEventListener('resize', drawCalPlot);
+  window.addEventListener('resize', () => { if (!$('tab-val').classList.contains('hidden')) renderVal(); });
 
   // ------------------------------------------------------------------ khởi động
   requestAnimationFrame(drawWave);
   drawTrend();
-  detectHost().then(() => { calInit(); repInit(); return resolveUrl(); }).then(connect);
+  detectHost().then(() => { calInit(); valInit(); repInit(); return resolveUrl(); }).then(connect);
 })();

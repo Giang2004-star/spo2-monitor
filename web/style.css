@@ -170,3 +170,10 @@ td.note{white-space:normal;min-width:140px}
   #wave{height:180px}
   #rate,h1 .sub{display:none}
 }
+
+/* tab Đánh giá sai số */
+.ba canvas{height:220px;width:100%}
+.ba{gap:8px}
+td.pass{color:var(--ok);font-weight:700}
+td.fail{color:var(--bad);font-weight:700}
+#valSum td,#valSum th{text-align:center}
