@@ -6,6 +6,8 @@
 #include <WiFiUdp.h>
 #include <Preferences.h>
 #include <WebServer.h>
+#include <LittleFS.h>
+#include <esp_wifi.h>
 #include <ESPmDNS.h>
 #include <WebSocketsServer.h>   // thư viện "WebSockets" (Markus Sattler)
 #if SERVER_ENABLE
@@ -15,7 +17,53 @@
 #include <cmath>
 #include "web_page.h"           // giao diện web (tạo bằng tools/embed_web.py)
 
-static WebServer http(80);
+// ---------------------------------------------------------------------
+// WebServer gốc của ESP32 chỉ phục vụ 1 kết nối một lúc và chờ tới 5 s nếu kết nối đó chưa gửi gì.
+// Chrome / Edge trên máy tính hay mở sẵn vài kết nối "chờ" (preconnect) -> trang và API bị treo vài giây,
+// điện thoại ít gặp hơn. Bản sửa: nếu kết nối hiện tại im lặng mà đã có kết nối khác đang chờ thì bỏ nó ngay.
+class FastWebServer : public WebServer {
+ public:
+  using WebServer::WebServer;
+  void handleClient() override {
+    if (_currentStatus == HC_NONE) {
+      _currentClient = _server.available();
+      if (!_currentClient) return;
+      _currentStatus = HC_WAIT_READ;
+      _statusChange = millis();
+    }
+    bool keep = false;
+    if (_currentClient.connected() && _currentStatus == HC_WAIT_READ) {
+      if (_currentClient.available()) {
+        if (_parseRequest(_currentClient)) {
+          _currentClient.setTimeout(HTTP_MAX_SEND_WAIT / 1000);
+          _contentLength = CONTENT_LENGTH_NOT_SET;
+          _handleRequest();
+        }
+      } else {
+        uint32_t idle = millis() - _statusChange;
+        keep = idle <= 1500 && !(idle > 50 && _server.hasClient());
+      }
+    }
+    if (!keep) {
+      _currentClient = WiFiClient();
+      _currentStatus = HC_NONE;
+      _currentUpload.reset();
+      _currentRaw.reset();
+    }
+  }
+};
+static FastWebServer http(80);
+
+// Lưu dữ liệu web (hiệu chuẩn, đánh giá sai số, phiếu) ngay trong flash ESP32 (LittleFS)
+// -> mở web từ điện thoại hay máy tính đều thấy cùng dữ liệu, không phụ thuộc trình duyệt.
+static bool fsOk = false;
+static const size_t STORE_MAX = 96 * 1024;
+static const char* storePath(const String& k) {
+  if (k == "cal") return "/cal.json";
+  if (k == "val") return "/val.json";
+  if (k == "rep") return "/rep.json";
+  return nullptr;
+}
 static WebSocketsServer wsSrv(81);
 #if SERVER_ENABLE
 static WebSocketsClient wsCli;
@@ -66,8 +114,8 @@ static size_t buildCfg(char* b, size_t n) {
 
 static size_t buildInfo(char* b, size_t n, const char* type) {
   int r = snprintf(b, n,
-    "{\"t\":\"%s\",\"type\":\"esp32\",\"dev\":\"%s\",\"wsPort\":81,\"sta\":%s,\"ip\":\"%s\",\"ap\":\"%s\"}",
-    type, g.apSsid, g.wifiSta ? "true" : "false", g.ip, g.apIp);
+    "{\"t\":\"%s\",\"type\":\"esp32\",\"dev\":\"%s\",\"wsPort\":81,\"sta\":%s,\"ip\":\"%s\",\"ap\":\"%s\",\"store\":%s}",
+    type, g.apSsid, g.wifiSta ? "true" : "false", g.ip, g.apIp, fsOk ? "true" : "false");
   return clampLen(r, n);
 }
 
@@ -190,12 +238,17 @@ static void startAP() {
   if (!(WiFi.getMode() & WIFI_MODE_AP)) WiFi.mode(WIFI_AP_STA);
   if (WiFi.softAPIP() == IPAddress(0, 0, 0, 0) || WiFi.softAPgetStationNum() == 0) {
     WiFi.softAP(g.apSsid, AP_PASS, 1);     // kênh 1 cố định
+    esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);   // 20 MHz: tương thích tốt hơn với card WiFi laptop
   }
   strlcpy(g.apIp, WiFi.softAPIP().toString().c_str(), sizeof g.apIp);
 }
 
+static bool staEver = false;             // đã từng vào được WiFi nhà kể từ lúc bật máy
 static void staWatch(bool sta) {
-  if (sta || strlen(WIFI_SSID) == 0) return;
+  if (sta) { staEver = true; return; }
+  // Đang ở nhà mà router chập chờn -> cứ để ESP32 tự nối lại liên tục, không bỏ cuộc.
+  // Chỉ ngừng dò khi từ lúc bật máy chưa lần nào thấy WiFi nhà (mang lên lớp).
+  if (staEver || strlen(WIFI_SSID) == 0) return;
   uint32_t now = millis();
   if (!staGaveUp && now - staFailSince > STA_GIVEUP_MS) {
     WiFi.setAutoReconnect(false);
@@ -343,6 +396,8 @@ static void netTask(void*) {
 // ---------------------------------------------------------------------
 void net_begin() {
   waveQ = xQueueCreate(256, sizeof(int16_t));
+  fsOk = LittleFS.begin(true);          // lần đầu tự format phân vùng (Huge APP có sẵn ~900 KB)
+  Serial.printf("# LittleFS: %s\n", fsOk ? "OK" : "LOI (kiem tra Partition Scheme)");
 #if SERVER_ENABLE
   {                                   // IP server đã tự tìm thấy ở lần chạy trước
     Preferences p;
@@ -387,11 +442,40 @@ void net_begin() {
     http.sendHeader("Access-Control-Allow-Origin", "*");
     http.send(200, "application/json", b);
   });
+  // ---- kho dữ liệu: GET/POST /api/store?k=cal|val|rep (POST gửi cả mảng JSON)
+  http.on("/api/store", HTTP_GET, []() {
+    const char* p = storePath(http.arg("k"));
+    http.sendHeader("Cache-Control", "no-store");
+    if (!fsOk || !p) { http.send(400, "text/plain", "bad store"); return; }
+    if (!LittleFS.exists(p)) { http.send(404, "application/json", "[]"); return; }
+    File f = LittleFS.open(p, "r");
+    http.streamFile(f, "application/json");
+    f.close();
+  });
+  http.on("/api/store", HTTP_POST, []() {
+    const char* p = storePath(http.arg("k"));
+    if (!fsOk || !p) { http.send(400, "text/plain", "bad store"); return; }
+    const String& body = http.arg("plain");
+    if (body.length() > STORE_MAX) { http.send(413, "text/plain", "too large"); return; }
+    if (!body.startsWith("[")) { http.send(400, "text/plain", "need JSON array"); return; }
+    String tmp = String(p) + ".tmp";
+    File f = LittleFS.open(tmp, "w");
+    if (!f) { http.send(500, "text/plain", "fs open"); return; }
+    size_t w = f.print(body);
+    f.close();
+    if (w != body.length()) { LittleFS.remove(tmp); http.send(500, "text/plain", "fs full"); return; }
+    LittleFS.remove(p);
+    LittleFS.rename(tmp, p);
+    http.send(200, "application/json", "{\"ok\":true}");
+  });
   http.onNotFound([]() { http.send(404, "text/plain", "Not found"); });
   http.begin();
 
   wsSrv.begin();
   wsSrv.onEvent(onSrvEvent);
+  // Ping mỗi 5 s, 2 lần không trả lời (3 s) thì ngắt: dọn kết nối "chết" (điện thoại tắt màn hình,
+  // tải lại trang…) – nếu không, thư viện chỉ cho tối đa 5 kết nối và trình duyệt mới sẽ không vào được.
+  wsSrv.enableHeartbeat(5000, 3000, 2);
 
   // core 0, ưu tiên 1 (loop() Arduino chạy core 1)
   xTaskCreatePinnedToCore(netTask, "net", SERVER_USE_SSL ? 16384 : 10240, nullptr, 1, nullptr, 0);

@@ -19,7 +19,7 @@ Thiết bị đo **độ bão hòa oxy trong máu (SpO₂)** và **nhịp mạch
   - *Hiệu chuẩn SpO₂* – nhập số đo của máy SpO₂ thương mại, tính **hồi quy tuyến tính SpO₂ = A + B·R** (kèm R², RMSE) rồi gửi hệ số xuống thiết bị;
   - *Đánh giá sai số* – sau khi hiệu chuẩn, đo so sánh với máy tham chiếu; tự tính sai số TB, SD, MAE, RMSE, kết luận Đạt / Chưa đạt và vẽ biểu đồ **Bland–Altman**;
   - *Phiếu kết quả* – lập phiếu theo mẫu phiếu khám bệnh, in hoặc lưu PDF.
-- **Không cần SQL**: dữ liệu lưu dạng file JSON / CSV trên laptop hoặc trong trình duyệt.
+- **Không cần SQL**: dữ liệu lưu dạng file JSON trên laptop (khi chạy server) hoặc ngay trong bộ nhớ flash của ESP32 (LittleFS), nên điện thoại và máy tính thấy cùng dữ liệu.
 - **Server Node.js** trên laptop: nhiều người xem cùng lúc, ghi log CSV; ESP32 **tự tìm IP laptop** qua UDP.
 - **WiFi dự phòng**: khi không có WiFi nhà, ESP32 tự phát mạng riêng `SPO2MON-xxxx` để điện thoại kết nối trực tiếp.
 - **App Python** đọc dữ liệu qua cáp USB.
@@ -112,7 +112,7 @@ Firmware tự đọc mã chip qua chân LCD_RD và chọn driver (`LCD_DRIVER_AU
 
 WiFi riêng chỉ bật khi thiết bị **không vào được WiFi nhà**. Sau 20 s không thấy mạng nhà, ESP32 ngừng dò để WiFi riêng phát ổn định, cứ 60 s thử lại một lần khi không có điện thoại nào đang kết nối. Tên WiFi riêng hiện trên thanh trạng thái của màn TFT.
 
-Dữ liệu hiệu chuẩn, đánh giá sai số và phiếu kết quả được lưu ở `server/data/*.json` (`calibration.json`, `validation.json`, `reports.json`) khi mở web qua server, hoặc trong bộ nhớ trình duyệt khi mở thẳng từ ESP32 (có nút Xuất / Nhập CSV).
+Dữ liệu hiệu chuẩn, đánh giá sai số và phiếu kết quả được lưu ở `server/data/*.json` (`calibration.json`, `validation.json`, `reports.json`) khi mở web qua server, hoặc trong **bộ nhớ flash của ESP32** (LittleFS, `/api/store`) khi mở thẳng từ ESP32 – mọi máy mở web đều thấy cùng dữ liệu; trình duyệt giữ thêm một bản sao để không mất dữ liệu khi WiFi chập chờn (có nút Xuất / Nhập CSV).
 
 **Thử khi chưa có mạch:** nháy đúp `start_server.bat`, rồi `start_simulator.bat`, mở `http://localhost:3000`.
 

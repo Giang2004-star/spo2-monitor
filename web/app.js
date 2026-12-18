@@ -15,6 +15,86 @@
     del(k) { try { localStorage.removeItem(k); } catch (e) {} },
   };
 
+  // ---- Kho dữ liệu khi mở web thẳng từ ESP32: lưu trong flash ESP32 (/api/store), localStorage chỉ là bản sao
+  // -> điện thoại và máy tính thấy cùng dữ liệu; đổi IP / trình duyệt không mất dữ liệu.
+  const devStore = {
+    ok() { return !serverMode && !!(hostInfo && hostInfo.type === 'esp32' && hostInfo.store); },
+    async get(k) {
+      const r = await fetch('/api/store?k=' + k, { cache: 'no-store' });
+      if (r.status === 404) return null;                       // ESP32 chưa có dữ liệu cho mục này
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return await r.json();
+    },
+    async put(k, arr) {
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 8000);
+      try {
+        const r = await fetch('/api/store?k=' + k, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(arr), signal: ctrl.signal });
+        if (!r.ok) throw new Error((await r.text()) || 'HTTP ' + r.status);
+      } finally { clearTimeout(to); }
+    },
+  };
+  function syncWarn(t) {
+    const el = $('syncWarn');
+    if (!el) return;
+    el.textContent = t || '';
+    el.classList.toggle('hidden', !t);
+  }
+  // known: id các mục đã đồng bộ với ESP32 ở lần gần nhất (lưu cả trong trình duyệt).
+  // Mục có trong trình duyệt mà chưa từng đồng bộ = dữ liệu cũ / lần trước gửi lỗi -> đẩy lên ESP32.
+  // Mục đã từng đồng bộ mà nay ESP32 không còn = máy khác đã xoá -> bỏ đi.
+  const known = {};
+  const idsOf = (list) => new Set(list.map((p) => p.id));
+  function getKnown(k, localKey) {
+    if (!known[k]) {
+      try { known[k] = new Set(JSON.parse(store.get(localKey + '.known') || '[]')); } catch (e) { known[k] = new Set(); }
+    }
+    return known[k];
+  }
+  function setKnown(k, localKey, list) {
+    known[k] = idsOf(list);
+    store.set(localKey + '.known', JSON.stringify([...known[k]]));
+  }
+  // Gộp danh sách của mình với bản trên ESP32 (sửa `list` tại chỗ). Trả về true nếu có mục của mình chưa có trên ESP32.
+  function mergeRemote(k, localKey, list, remote, sortFn) {
+    const seen = getKnown(k, localKey), there = idsOf(remote), mine = idsOf(list);
+    for (let i = list.length - 1; i >= 0; i--) if (seen.has(list[i].id) && !there.has(list[i].id)) list.splice(i, 1);
+    const extra = remote.filter((p) => !mine.has(p.id) && !seen.has(p.id));   // của máy khác vừa thêm
+    if (extra.length) list.push(...extra);
+    if (sortFn) list.sort(sortFn);
+    return list.some((p) => !there.has(p.id));
+  }
+  async function syncLoad(k, localKey, sortFn) {
+    let list = [];
+    try { list = JSON.parse(store.get(localKey) || '[]'); } catch (e) { list = []; }
+    if (!devStore.ok()) return list;
+    let remote;
+    try { remote = await devStore.get(k); } catch (e) { syncWarn('Không đọc được dữ liệu trên ESP32 – đang dùng bản trong trình duyệt'); return list; }
+    const needPush = mergeRemote(k, localKey, list, remote || [], sortFn);
+    if (needPush || remote === null) await syncSave(k, localKey, list, 0, sortFn, true);
+    else { store.set(localKey, JSON.stringify(list)); setKnown(k, localKey, list); }
+    return list;
+  }
+  // Ghi: đọc lại bản trên ESP32, gộp thay đổi của máy khác, rồi ghi cả danh sách.
+  async function syncSave(k, localKey, list, limit, sortFn, merged) {
+    if (devStore.ok() && !merged) {
+      try { const remote = await devStore.get(k); if (remote) mergeRemote(k, localKey, list, remote, sortFn); }
+      catch (e) { /* đọc lỗi -> vẫn thử ghi bên dưới */ }
+    }
+    store.set(localKey, JSON.stringify(list));
+    if (!devStore.ok()) return;
+    try {
+      const out = limit ? list.slice(0, limit) : list;
+      await devStore.put(k, out);
+      setKnown(k, localKey, out);
+      syncWarn('');
+    } catch (e) {
+      syncWarn('Chưa lưu được vào ESP32 (' + e.message + ') – dữ liệu vẫn giữ trong trình duyệt này và sẽ tự gửi lại lần sau');
+    }
+  }
+  const byTime = (a, b) => String(a.time || '').localeCompare(String(b.time || ''));
+
   const AL = { BPM_LOW: 1, BPM_HIGH: 2, SPO2_LOW: 4, SENSOR: 8, BAT_LOW: 16 };
   const WAVE_N = 600;                 // 6 s ở 100 mẫu/s
   const wave = new Float32Array(WAVE_N);
@@ -40,7 +120,7 @@
     if (!location.protocol.startsWith('http')) return null;
     try {
       const ctrl = new AbortController();
-      setTimeout(() => ctrl.abort(), 2500);
+      setTimeout(() => ctrl.abort(), 6000);
       const r = await fetch('/api/info', { cache: 'no-store', signal: ctrl.signal });
       hostInfo = await r.json();
     } catch (e) { hostInfo = null; }
@@ -58,6 +138,16 @@
     return 'ws://192.168.4.1:81/';
   }
 
+  // Kết nối "treo" (WiFi chập chờn, không có onclose): 6 s không nhận gì thì đóng và nối lại
+  let lastMsgAt = Date.now();
+  setInterval(() => {
+    if (ws && ws.readyState === 1 && Date.now() - lastMsgAt > 6000) {
+      lastMsgAt = Date.now();
+      setConn('bad', 'Mất tín hiệu – đang nối lại…');
+      connect(wsUrl);
+    }
+  }, 2000);
+
   function connect(url) {
     clearTimeout(retryTimer);
     if (ws) { manualClose = true; try { ws.close(); } catch (e) {} }
@@ -69,6 +159,7 @@
     try { sock = new WebSocket(url); } catch (e) { setConn('bad', 'Địa chỉ sai'); return; }
     ws = sock;
     sock.onopen = () => {
+      lastMsgAt = Date.now();
       setConn('ok', serverMode ? 'Đã nối server' : 'Đã nối ESP32');
       send({ cmd: 'get' });
     };
@@ -79,6 +170,7 @@
     };
     sock.onerror = () => {};
     sock.onmessage = (ev) => {
+      lastMsgAt = Date.now();
       let m;
       try { m = JSON.parse(ev.data); } catch (e) { return; }
       handle(m);
@@ -386,32 +478,32 @@
         const r = await fetch('/api/cal', { cache: 'no-store' });
         return (await r.json()).points || [];
       }
-      try { return JSON.parse(store.get('spo2mon.cal') || '[]'); } catch (e) { return []; }
+      return syncLoad('cal', 'spo2mon.cal', byTime);
     },
-    saveLocal() { store.set('spo2mon.cal', JSON.stringify(calPts)); },
+    saveLocal() { return syncSave('cal', 'spo2mon.cal', calPts, 0, byTime); },
     async add(p) {
       if (this.remote) {
         const r = await fetch('/api/cal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) });
         if (!r.ok) throw new Error((await r.json()).error || 'Lỗi server');
         calPts.push(await r.json());
-      } else { calPts.push(p); this.saveLocal(); }
+      } else { calPts.push(p); await this.saveLocal(); }
     },
     async patch(id, patch) {
       const p = calPts.find((x) => x.id === id);
       if (p) Object.assign(p, patch);
       if (this.remote) await fetch('/api/cal/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
-      else this.saveLocal();
+      else await this.saveLocal();
     },
     async remove(id) {
       calPts = calPts.filter((x) => x.id !== id);
       if (this.remote) await fetch('/api/cal/' + encodeURIComponent(id), { method: 'DELETE' });
-      else this.saveLocal();
+      else await this.saveLocal();
     },
     async replace(pts) {
       if (this.remote) {
         const r = await fetch('/api/cal', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ points: pts }) });
         calPts = (await r.json()).points;
-      } else { calPts = pts; this.saveLocal(); }
+      } else { calPts = pts; await this.saveLocal(); }
     },
   };
 
@@ -419,7 +511,7 @@
     $('calWinText').textContent = calWindowMs() / 1000;
     $('calStoreText').textContent = calStore.remote
       ? '· lưu trên server (server/data/calibration.json)'
-      : '· lưu trong trình duyệt này (nhớ Xuất CSV để giữ lại)';
+      : devStore.ok() ? '· lưu trong bộ nhớ ESP32 (xem được từ mọi máy)' : '· lưu trong trình duyệt này (nhớ Xuất CSV để giữ lại)';
     try { calPts = await calStore.load(); } catch (e) { calPts = []; }
     renderCal();
   }
@@ -692,32 +784,32 @@
     get remote() { return serverMode; },
     async load() {
       if (this.remote) return (await (await fetch('/api/val', { cache: 'no-store' })).json()).points || [];
-      try { return JSON.parse(store.get('spo2mon.val') || '[]'); } catch (e) { return []; }
+      return syncLoad('val', 'spo2mon.val', byTime);
     },
-    saveLocal() { store.set('spo2mon.val', JSON.stringify(valPts)); },
+    saveLocal() { return syncSave('val', 'spo2mon.val', valPts, 0, byTime); },
     async add(p) {
       if (this.remote) {
         const r = await fetch('/api/val', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) });
         if (!r.ok) throw new Error((await r.json()).error || 'Lỗi server');
         valPts.push(await r.json());
-      } else { valPts.push(p); this.saveLocal(); }
+      } else { valPts.push(p); await this.saveLocal(); }
     },
     async patch(id, patch) {
       const p = valPts.find((x) => x.id === id);
       if (p) Object.assign(p, patch);
       if (this.remote) await fetch('/api/val/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
-      else this.saveLocal();
+      else await this.saveLocal();
     },
     async remove(id) {
       valPts = valPts.filter((x) => x.id !== id);
       if (this.remote) await fetch('/api/val/' + encodeURIComponent(id), { method: 'DELETE' });
-      else this.saveLocal();
+      else await this.saveLocal();
     },
     async replace(pts) {
       if (this.remote) {
         const r = await fetch('/api/val', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ points: pts }) });
         valPts = (await r.json()).points;
-      } else { valPts = pts; this.saveLocal(); }
+      } else { valPts = pts; await this.saveLocal(); }
     },
   };
 
@@ -725,7 +817,7 @@
     $('valWinText').textContent = calWindowMs() / 1000;
     $('valStoreText').textContent = valStore.remote
       ? '· lưu trên server (server/data/validation.json)'
-      : '· lưu trong trình duyệt này (nhớ Xuất CSV để giữ lại)';
+      : devStore.ok() ? '· lưu trong bộ nhớ ESP32 (xem được từ mọi máy)' : '· lưu trong trình duyệt này (nhớ Xuất CSV để giữ lại)';
     try { valPts = await valStore.load(); } catch (e) { valPts = []; }
     renderVal();
   }
@@ -923,11 +1015,13 @@
   let rpList = [];
   let rpRun = null;            // phiên đo đang chạy {t0, dur, samples:[]}
 
+  const repSort = (a, b) => String(b.created || '').localeCompare(String(a.created || ''));
+  const REP_DEV_MAX = 25;     // flash ESP32 giữ tối đa 25 phiếu mới nhất (trình duyệt vẫn giữ đủ)
   const repStore = {
     get remote() { return serverMode; },
     async list() {
       if (this.remote) return (await (await fetch('/api/reports', { cache: 'no-store' })).json()).items || [];
-      try { return JSON.parse(store.get('spo2mon.reports') || '[]'); } catch (e) { return []; }
+      return syncLoad('rep', 'spo2mon.reports', repSort);
     },
     async save(r) {
       if (this.remote) {
@@ -936,12 +1030,12 @@
       }
       const i = rpList.findIndex((x) => x.id === r.id);
       if (i >= 0) rpList[i] = r; else rpList.unshift(r);
-      if (!this.remote) store.set('spo2mon.reports', JSON.stringify(rpList));
+      if (!this.remote) await syncSave('rep', 'spo2mon.reports', rpList, REP_DEV_MAX, repSort);
     },
     async remove(id) {
       if (this.remote) await fetch('/api/reports/' + encodeURIComponent(id), { method: 'DELETE' });
       rpList = rpList.filter((x) => x.id !== id);
-      if (!this.remote) store.set('spo2mon.reports', JSON.stringify(rpList));
+      if (!this.remote) await syncSave('rep', 'spo2mon.reports', rpList, REP_DEV_MAX, repSort);
     },
   };
 
@@ -1135,9 +1229,15 @@
     }
   });
 
+  async function repReload() {
+    try { rpList = await repStore.list(); } catch (e) { return; }
+    rpList.sort(repSort);
+    renderRpList();
+  }
+
   async function repInit() {
     rpCur = newReport();
-    $('rpStoreText').textContent = repStore.remote ? '· lưu trên server' : '· lưu trong trình duyệt này';
+    $('rpStoreText').textContent = repStore.remote ? '· lưu trên server' : devStore.ok() ? '· lưu trong bộ nhớ ESP32 (25 phiếu mới nhất)' : '· lưu trong trình duyệt này';
     try { rpList = await repStore.list(); } catch (e) { rpList = []; }
     rpList.sort((a, b) => (b.created || '').localeCompare(a.created || ''));
     renderRpList();
@@ -1256,9 +1356,9 @@
       $('tab-cal').classList.toggle('hidden', t.dataset.tab !== 'cal');
       $('tab-val').classList.toggle('hidden', t.dataset.tab !== 'val');
       $('tab-report').classList.toggle('hidden', t.dataset.tab !== 'report');
-      if (t.dataset.tab === 'cal') drawCalPlot();
-      else if (t.dataset.tab === 'val') renderVal();
-      else if (t.dataset.tab === 'report') { updateModelText(); renderSlip(); }
+      if (t.dataset.tab === 'cal') { drawCalPlot(); if (devStore.ok()) calInit(); }        // lấy dữ liệu mới nhất (máy khác có thể vừa thêm)
+      else if (t.dataset.tab === 'val') { renderVal(); if (devStore.ok()) valInit(); }
+      else if (t.dataset.tab === 'report') { updateModelText(); renderSlip(); if (devStore.ok()) repReload(); }
       else drawTrend();
     };
   });
