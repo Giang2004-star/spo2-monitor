@@ -18,7 +18,6 @@ static uint32_t irBuf[MAXIM_LEN];
 static uint32_t redBuf[MAXIM_LEN];
 
 static uint32_t lastSampleMs = 0;
-static bool scanned = false;
 
 // Hệ số lọc (100 Hz)
 static const float DC_ALPHA = 0.015f;  // bỏ thành phần DC (high-pass ~0.25 Hz)
@@ -69,21 +68,46 @@ static uint8_t rd8(uint8_t reg) {
   return Wire.read();
 }
 
-bool PpgSensor::begin() {
-  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
-  Wire.setClock(400000);
-
-  if (!scanned) {                       // quét I2C 1 lần để dễ debug
-    scanned = true;
-    Serial.print("# I2C tim thay:");
-    for (uint8_t a = 1; a < 127; a++) {
-      Wire.beginTransmission(a);
-      if (Wire.endTransmission() == 0) Serial.printf(" 0x%02X", a);
-    }
-    Serial.println("  (MAX30102 = 0x57)");
+// Giải phóng bus I2C khi bị treo (cảm biến giữ SDA ở mức 0 sau khi ESP32 reset giữa chừng)
+// đồng thời in mức logic SDA/SCL để chẩn đoán: cả hai = 0 thường là module mất nguồn hoặc chập.
+static bool wireStarted = false;
+static void i2cBusRecover() {
+  if (wireStarted) { Wire.end(); wireStarted = false; }
+  pinMode(PIN_I2C_SDA, INPUT_PULLUP);
+  pinMode(PIN_I2C_SCL, INPUT_PULLUP);
+  delayMicroseconds(20);
+  int sda = digitalRead(PIN_I2C_SDA), scl = digitalRead(PIN_I2C_SCL);
+  if (sda == HIGH && scl == HIGH) return;            // bus rảnh – bình thường
+  Serial.printf("# I2C bat thuong: SDA=%d SCL=%d -> thu giai phong bus\n", sda, scl);
+  pinMode(PIN_I2C_SCL, OUTPUT_OPEN_DRAIN);
+  for (int i = 0; i < 16 && digitalRead(PIN_I2C_SDA) == LOW; i++) {
+    digitalWrite(PIN_I2C_SCL, LOW);  delayMicroseconds(5);
+    digitalWrite(PIN_I2C_SCL, HIGH); delayMicroseconds(5);
   }
+  pinMode(PIN_I2C_SDA, OUTPUT_OPEN_DRAIN);           // tạo điều kiện STOP
+  digitalWrite(PIN_I2C_SDA, LOW);  delayMicroseconds(5);
+  digitalWrite(PIN_I2C_SCL, HIGH); delayMicroseconds(5);
+  digitalWrite(PIN_I2C_SDA, HIGH); delayMicroseconds(5);
+  pinMode(PIN_I2C_SDA, INPUT_PULLUP);
+  pinMode(PIN_I2C_SCL, INPUT_PULLUP);
+}
 
-  if (!sensor.begin(Wire, I2C_SPEED_FAST)) {
+bool PpgSensor::begin() {
+  i2cBusRecover();
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  wireStarted = true;
+  Wire.setClock(100000);
+
+  // quét I2C mỗi lần khởi tạo (lúc khởi động và mỗi lần thử lại 3 s) để dễ debug
+  Serial.print("# I2C tim thay:");
+  for (uint8_t a = 1; a < 127; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) Serial.printf(" 0x%02X", a);
+  }
+  Serial.println("  (MAX30102 = 0x57)");
+
+  if (!sensor.begin(Wire, I2C_SPEED_STANDARD)) {
+    Serial.println("# begin(): MAX30102 khong tra loi");
     ok_ = false;
     return false;
   }
@@ -94,6 +118,7 @@ bool PpgSensor::begin() {
   hp_.setHighPass(BP_HP_HZ, SAMPLE_HZ);
   lp2_.setLowPass(BP_LP_HZ, SAMPLE_HZ);
   ok_ = true;
+  Serial.println("# begin(): MAX30102 OK");
   finger_ = false;
   dcInit_ = false;
   resetMeasure();
@@ -137,6 +162,11 @@ void PpgSensor::update() {
   if (readFifo() > 0) {
     lastSampleMs = millis();
   } else if (millis() - lastSampleMs > 1500) {
+    // ---- in chẩn đoán trước khi báo mất cảm biến ----
+    Serial.printf("# MAT DU LIEU: PART=0x%02X MODE=0x%02X SPO2CFG=0x%02X "
+                  "LED=0x%02X/0x%02X WR=%u RD=%u OVF=%u INT1=0x%02X\n",
+                  rd8(0xFF), rd8(0x09), rd8(0x0A), rd8(0x0C), rd8(0x0D),
+                  rd8(0x04), rd8(0x06), rd8(0x05), rd8(0x00));
     ok_ = false;                   // mất cảm biến (lỏng dây...) -> loop() sẽ thử begin() lại
     finger_ = false;
     resetMeasure();
